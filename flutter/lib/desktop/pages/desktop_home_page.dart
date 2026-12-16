@@ -19,6 +19,7 @@ import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
 import 'package:get/get.dart';
+import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
@@ -55,6 +56,86 @@ class _DesktopHomePageState extends State<DesktopHomePage>
 
   final GlobalKey _childKey = GlobalKey();
 
+  static const _vsBuild = 5;
+  static final _vsReleasePage = Uri.parse('https://189.12.112.230:8444/v2/');
+  Future<int?>? _vsReleaseCheck;
+
+  Future<int?> _fetchViewScreenRelease() async {
+    try {
+      final response = await http.get(_vsReleasePage.resolve('manifest.json'))
+          .timeout(const Duration(seconds: 8));
+      if (response.statusCode != 200 || response.bodyBytes.length > 16384) {
+        return null;
+      }
+      final data = jsonDecode(response.body);
+      if (data is Map<String, dynamic> && data['build'] is int) {
+        return data['build'] as int;
+      }
+    } catch (_) {
+      // Optional release metadata must never interrupt a remote session.
+    }
+    return null;
+  }
+
+  Widget _viewScreenReleaseCard(BuildContext context) {
+    return Card(
+      margin: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(children: [
+              const Icon(Icons.system_update_alt, size: 18),
+              const SizedBox(width: 8),
+              const Expanded(child: Text('Atualizações')),
+            ]),
+            const SizedBox(height: 8),
+            FutureBuilder<int?>(
+              future: _vsReleaseCheck,
+              builder: (context, snapshot) {
+                final latest = snapshot.data;
+                return Text(
+                  snapshot.connectionState == ConnectionState.waiting
+                      ? 'Consultando versões…'
+                      : latest != null && latest > _vsBuild
+                          ? 'Nova versão R$latest disponível'
+                          : latest == null
+                              ? 'Versão R$_vsBuild • consulta indisponível'
+                              : 'Versão R$_vsBuild • atualizada',
+                  style: Theme.of(context).textTheme.bodySmall,
+                );
+              },
+            ),
+            Wrap(spacing: 4, children: [
+              TextButton(
+                onPressed: () async {
+                  try {
+                    if (!await launchUrl(_vsReleasePage,
+                        mode: LaunchMode.externalApplication) && mounted) {
+                      showToast('Não foi possível abrir a central de versões');
+                    }
+                  } catch (_) {
+                    if (mounted) showToast('Central de versões indisponível');
+                  }
+                },
+                child: const Text('Central de versões'),
+              ),
+              IconButton(
+                tooltip: 'Verificar atualizações',
+                onPressed: () => setState(() {
+                  _vsReleaseCheck = _fetchViewScreenRelease();
+                }),
+                icon: const Icon(Icons.refresh, size: 18),
+              ),
+            ]),
+          ],
+        ),
+      ),
+    );
+  }
+
+
   @override
   Widget build(BuildContext context) {
     super.build(context);
@@ -85,13 +166,20 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           alignment: Alignment.center,
           child: loadPowered(context),
         ),
-      Align(
+      Container(
+        margin: const EdgeInsets.fromLTRB(14, 14, 14, 4),
+        padding: const EdgeInsets.only(bottom: 10),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(12),
+        ),
         alignment: Alignment.center,
         child: loadLogo(),
       ),
       buildTip(context),
       if (!isOutgoingOnly) buildIDBoard(context),
       if (!isOutgoingOnly) buildPasswordBoard(context),
+      if (isWindows && !isIncomingOnly) _viewScreenReleaseCard(context),
       FutureBuilder<Widget>(
         future: Future.value(
             Obx(() => buildHelpCards(stateGlobal.updateUrl.value))),
@@ -129,7 +217,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     return ChangeNotifierProvider.value(
       value: gFFI.serverModel,
       child: Container(
-        width: isIncomingOnly ? 280.0 : 200.0,
+        width: isIncomingOnly ? 280.0 : 260.0,
         color: Theme.of(context).colorScheme.background,
         child: Stack(
           children: [
@@ -716,6 +804,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   @override
   void initState() {
     super.initState();
+    if (isWindows && !bind.isIncomingOnly()) {
+      _vsReleaseCheck = _fetchViewScreenRelease();
+    }
     _updateTimer = periodic_immediate(const Duration(seconds: 1), () async {
       await gFFI.serverModel.fetchID();
       final error = await bind.mainGetError();

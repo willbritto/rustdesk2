@@ -2534,6 +2534,20 @@ pub fn load_custom_client() {
             defaults.entry(key.to_owned()).or_insert_with(|| value.to_owned());
         }
     }
+    // ViewScreen R5: defaults for new connections; do not override saved peer settings.
+    #[cfg(windows)]
+    {
+        let mut display = config::DEFAULT_DISPLAY_SETTINGS.write().unwrap();
+        for (key, value) in [
+            ("view_style", "adaptive"),
+            ("scroll_style", "scrollbar"),
+            ("image_quality", "balanced"),
+            ("codec-preference", "vp8"),
+            ("show_quality_monitor", "Y"),
+        ] {
+            display.entry(key.to_owned()).or_insert_with(|| value.to_owned());
+        }
+    }
     #[cfg(debug_assertions)]
     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
         read_custom_client(data.trim());
