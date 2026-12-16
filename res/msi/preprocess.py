@@ -406,6 +406,9 @@ def gen_custom_ARPSYSTEMCOMPONENT(args, _dist_dir):
         print("ARPSYSTEMCOMPONENT is not allowed; native MSI ARP registration must remain visible.")
         return False
 
+    if args.app_name == "viewScreen":
+        for key in ("Contact", "HelpLink", "ReadMe"):
+            g_arpsystemcomponent[key]["v"] = "https://github.com/willbritto/rustdesk2" + ("/issues/" if key == "HelpLink" else "")
     g_arpsystemcomponent.update(custom_arp)
 
     if not gen_native_arp_properties():
@@ -539,7 +542,9 @@ if __name__ == "__main__":
     if not init_global_vars(dist_dir, app_name, args):
         sys.exit(-1)
 
-    update_license_file(app_name)
+    # Preserve the original upstream license and attribution for this fork.
+    if app_name != "viewScreen":
+        update_license_file(app_name)
 
     if not gen_pre_vars(args, dist_dir):
         sys.exit(-1)

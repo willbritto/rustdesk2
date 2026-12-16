@@ -3085,7 +3085,7 @@ int versionCmp(String v1, String v2) {
 }
 
 String getWindowName({WindowType? overrideType}) {
-  final name = isWindows ? "ViewScreen Professional (RustDesk)" : bind.mainGetAppNameSync();
+  final name = isWindows ? "viewScreen Professional" : bind.mainGetAppNameSync();
   switch (overrideType ?? kWindowType) {
     case WindowType.Main:
       return name;

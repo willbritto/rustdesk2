@@ -2516,6 +2516,10 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
 }
 
 pub fn load_custom_client() {
+    #[cfg(windows)]
+    {
+        *config::APP_NAME.write().unwrap() = "viewScreen".to_owned();
+    }
     // ViewScreen: preconfigure our self-hosted network for new Windows clients.
     // Use defaults, not overrides: explicit user settings and authentication
     // remain under the existing RustDesk configuration/security mechanisms.

@@ -87,22 +87,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         ),
       Align(
         alignment: Alignment.center,
-        child: isWindows
-            ? Padding(
-                padding: const EdgeInsets.fromLTRB(10, 14, 10, 6),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.desktop_windows, size: 38,
-                        color: Theme.of(context).colorScheme.primary),
-                    const Text('ViewScreen',
-                        style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold)),
-                    const Text('Professional', style: TextStyle(fontSize: 12)),
-                    const Text('Baseado em RustDesk', style: TextStyle(fontSize: 10)),
-                  ],
-                ),
-              )
-            : loadLogo(),
+        child: loadLogo(),
       ),
       buildTip(context),
       if (!isOutgoingOnly) buildIDBoard(context),
