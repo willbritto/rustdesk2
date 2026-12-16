@@ -19,7 +19,7 @@ import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
 import 'package:get/get.dart';
-import 'package:http/http.dart' as http;
+import 'package:crypto/crypto.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
@@ -56,25 +56,150 @@ class _DesktopHomePageState extends State<DesktopHomePage>
 
   final GlobalKey _childKey = GlobalKey();
 
-  static const _vsBuild = 5;
+  static const _vsBuild = 6;
+  // Set to the SHA-256 of the DER-encoded public code-signing certificate
+  // before enabling signed downloads. An empty pin deliberately disables them.
+  static const _vsSignerSha256 = '';
   static final _vsReleasePage = Uri.parse('https://189.12.112.230:8444/v2/');
-  Future<int?>? _vsReleaseCheck;
+  Future<Map<String, dynamic>?>? _vsReleaseCheck;
+  bool _vsDownloading = false;
+  double _vsProgress = 0;
+  String _vsUpdateStatus = '';
 
-  Future<int?> _fetchViewScreenRelease() async {
+  Future<Map<String, dynamic>?> _fetchViewScreenRelease() async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
     try {
-      final response = await http.get(_vsReleasePage.resolve('manifest.json'))
-          .timeout(const Duration(seconds: 8));
-      if (response.statusCode != 200 || response.bodyBytes.length > 16384) {
+      final request = await client.getUrl(_vsReleasePage.resolve('manifest.json'));
+      request.followRedirects = false;
+      final response = await request.close().timeout(const Duration(seconds: 8));
+      if (response.statusCode != 200) return null;
+      final bytes = <int>[];
+      await for (final chunk in response.timeout(const Duration(seconds: 8))) {
+        if (bytes.length + chunk.length > 16384) return null;
+        bytes.addAll(chunk);
+      }
+      final data = jsonDecode(utf8.decode(bytes));
+      if (data is! Map<String, dynamic>) return null;
+      final build = data['build'];
+      final size = data['size'];
+      final hash = data['sha256'];
+      if (build is! int || build < 5 || build > 999999 ||
+          size is! int || size <= 0 || size > 200 * 1024 * 1024 ||
+          hash is! String || !RegExp(r'^[0-9a-f]{64}$').hasMatch(hash) ||
+          data['channel'] != 'pilot' ||
+          data['filename'] != 'viewScreen-Setup-2.0.0-piloto-r$build-x64.msi') {
         return null;
       }
-      final data = jsonDecode(response.body);
-      if (data is Map<String, dynamic> && data['build'] is int) {
-        return data['build'] as int;
-      }
+      return data;
     } catch (_) {
-      // Optional release metadata must never interrupt a remote session.
+      return null;
+    } finally {
+      client.close(force: true);
     }
-    return null;
+  }
+
+  Future<bool> _verifyViewScreenSignature(File file) async {
+    if (!RegExp(r'^[0-9A-Fa-f]{64}$').hasMatch(_vsSignerSha256)) return false;
+    final windows = Platform.environment['SystemRoot'];
+    if (windows == null) return false;
+    final powershell = '$windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+    // Only local verification. No downloaded commands, policy bypass or elevation.
+    const script = r'''
+$ErrorActionPreference = 'Stop'
+$sig = Get-AuthenticodeSignature -LiteralPath $env:VS_VERIFY_FILE
+if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate) { exit 1 }
+$sha = [System.Security.Cryptography.SHA256]::Create()
+try {
+  $hash = [BitConverter]::ToString($sha.ComputeHash($sig.SignerCertificate.RawData)).Replace('-', '')
+  if ($hash -ne $env:VS_SIGNER_SHA256) { exit 2 }
+} finally { $sha.Dispose() }
+exit 0
+''';
+    final result = await Process.run(powershell,
+        ['-NoProfile', '-NonInteractive', '-Command', script],
+        environment: {
+          'VS_VERIFY_FILE': file.path,
+          'VS_SIGNER_SHA256': _vsSignerSha256.toUpperCase(),
+        }).timeout(const Duration(seconds: 60));
+    return result.exitCode == 0;
+  }
+
+  Future<void> _downloadViewScreenRelease(Map<String, dynamic> release) async {
+    if (_vsDownloading || !mounted) return;
+    if (!RegExp(r'^[0-9A-Fa-f]{64}$').hasMatch(_vsSignerSha256)) {
+      setState(() => _vsUpdateStatus = 'Assinatura do fornecedor ainda não configurada.');
+      return;
+    }
+    final build = release['build'] as int;
+    if (build <= _vsBuild) return;
+    setState(() {
+      _vsDownloading = true;
+      _vsProgress = 0;
+      _vsUpdateStatus = 'Baixando atualização…';
+    });
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+    Directory? stage;
+    IOSink? sink;
+    var keep = false;
+    try {
+      final filename = release['filename'] as String;
+      final size = release['size'] as int;
+      stage = await Directory.systemTemp.createTemp('viewScreen-update-');
+      final file = File('${stage.path}\\$filename');
+      final request = await client.getUrl(_vsReleasePage.resolve(filename));
+      request.followRedirects = false;
+      final response = await request.close().timeout(const Duration(seconds: 20));
+      if (response.statusCode != 200 ||
+          (response.contentLength >= 0 && response.contentLength != size)) {
+        throw const FormatException('Resposta de download inválida');
+      }
+      sink = file.openWrite();
+      var received = 0;
+      await for (final chunk in response.timeout(const Duration(seconds: 30))) {
+        if (!mounted || received + chunk.length > size) {
+          throw const FormatException('Download interrompido ou tamanho inválido');
+        }
+        received += chunk.length;
+        sink.add(chunk);
+        await sink.flush();
+        final progress = received / size;
+        if (mounted && progress - _vsProgress >= 0.01) {
+          setState(() => _vsProgress = progress);
+        }
+      }
+      await sink.close();
+      sink = null;
+      if (received != size || await file.length() != size) {
+        throw const FormatException('Download incompleto');
+      }
+      if (mounted) setState(() { _vsProgress = 1; _vsUpdateStatus = 'Verificando assinatura…'; });
+      final digest = await sha256.bind(file.openRead()).first;
+      if (digest.toString() != release['sha256'] || !await _verifyViewScreenSignature(file)) {
+        throw const FormatException('Integridade ou assinatura inválida');
+      }
+      if (!mounted) return;
+      keep = true;
+      setState(() => _vsUpdateStatus = 'Pacote verificado. Instale após encerrar os atendimentos.');
+      await showDialog<void>(context: context, builder: (dialogContext) => AlertDialog(
+        title: const Text('Atualização verificada'),
+        content: SelectableText('Arquivo R$build salvo em:\n${file.path}\n\nEncerre todas as sessões remotas e instale manualmente. Nenhuma instalação foi iniciada.'),
+        actions: [
+          TextButton(onPressed: () async {
+            await Clipboard.setData(ClipboardData(text: file.path));
+          }, child: const Text('Copiar caminho')),
+          TextButton(onPressed: () => Navigator.of(dialogContext).pop(), child: const Text('Fechar')),
+        ],
+      ));
+    } catch (_) {
+      if (mounted) setState(() => _vsUpdateStatus = 'Download ou verificação falhou. Nenhum pacote foi instalado.');
+    } finally {
+      client.close(force: true);
+      try { await sink?.close(); } catch (_) {}
+      if (!keep && stage != null) {
+        try { await stage.delete(recursive: true); } catch (_) {}
+      }
+      if (mounted) setState(() => _vsDownloading = false);
+    }
   }
 
   Widget _viewScreenReleaseCard(BuildContext context) {
@@ -85,45 +210,49 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(children: [
-              const Icon(Icons.system_update_alt, size: 18),
-              const SizedBox(width: 8),
-              const Expanded(child: Text('Atualizações')),
+            const Row(children: [
+              Icon(Icons.system_update_alt, size: 18),
+              SizedBox(width: 8),
+              Expanded(child: Text('Atualizações')),
             ]),
             const SizedBox(height: 8),
-            FutureBuilder<int?>(
+            FutureBuilder<Map<String, dynamic>?>(
               future: _vsReleaseCheck,
               builder: (context, snapshot) {
-                final latest = snapshot.data;
-                return Text(
-                  snapshot.connectionState == ConnectionState.waiting
-                      ? 'Consultando versões…'
-                      : latest != null && latest > _vsBuild
-                          ? 'Nova versão R$latest disponível'
-                          : latest == null
-                              ? 'Versão R$_vsBuild • consulta indisponível'
-                              : 'Versão R$_vsBuild • atualizada',
-                  style: Theme.of(context).textTheme.bodySmall,
-                );
+                final release = snapshot.data;
+                final latest = release?['build'] as int?;
+                return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(snapshot.connectionState == ConnectionState.waiting
+                    ? 'Consultando versões…'
+                    : latest != null && latest > _vsBuild
+                        ? 'Nova versão R$latest disponível'
+                        : latest == null
+                            ? 'Versão R$_vsBuild • consulta indisponível'
+                            : 'Versão R$_vsBuild • atualizada',
+                    style: Theme.of(context).textTheme.bodySmall),
+                  if (release != null && latest != null && latest > _vsBuild)
+                    TextButton(
+                      onPressed: _vsDownloading ? null : () => _downloadViewScreenRelease(release),
+                      child: const Text('Baixar pacote assinado'),
+                    ),
+                ]);
               },
             ),
+            if (_vsDownloading) LinearProgressIndicator(value: _vsProgress),
+            if (_vsUpdateStatus.isNotEmpty) Text(_vsUpdateStatus, style: Theme.of(context).textTheme.bodySmall),
             Wrap(spacing: 4, children: [
-              TextButton(
-                onPressed: () async {
-                  try {
-                    if (!await launchUrl(_vsReleasePage,
-                        mode: LaunchMode.externalApplication) && mounted) {
-                      showToast('Não foi possível abrir a central de versões');
-                    }
-                  } catch (_) {
-                    if (mounted) showToast('Central de versões indisponível');
+              TextButton(onPressed: () async {
+                try {
+                  if (!await launchUrl(_vsReleasePage, mode: LaunchMode.externalApplication) && mounted) {
+                    showToast('Não foi possível abrir a central de versões');
                   }
-                },
-                child: const Text('Central de versões'),
-              ),
+                } catch (_) {
+                  if (mounted) showToast('Central de versões indisponível');
+                }
+              }, child: const Text('Central de versões')),
               IconButton(
                 tooltip: 'Verificar atualizações',
-                onPressed: () => setState(() {
+                onPressed: _vsDownloading ? null : () => setState(() {
                   _vsReleaseCheck = _fetchViewScreenRelease();
                 }),
                 icon: const Icon(Icons.refresh, size: 18),
