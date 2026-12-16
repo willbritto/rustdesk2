@@ -2516,6 +2516,20 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
 }
 
 pub fn load_custom_client() {
+    // ViewScreen: preconfigure our self-hosted network for new Windows clients.
+    // Use defaults, not overrides: explicit user settings and authentication
+    // remain under the existing RustDesk configuration/security mechanisms.
+    #[cfg(windows)]
+    {
+        let mut defaults = config::DEFAULT_SETTINGS.write().unwrap();
+        for (key, value) in [
+            ("custom-rendezvous-server", "189.12.112.230:21116"),
+            ("relay-server", "189.12.112.230:21117"),
+            ("key", "dyXkf3R2jT9nHgTdW81z0Z5qjiTR1JFSme5Mbovjrpc="),
+        ] {
+            defaults.entry(key.to_owned()).or_insert_with(|| value.to_owned());
+        }
+    }
     #[cfg(debug_assertions)]
     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
         read_custom_client(data.trim());
