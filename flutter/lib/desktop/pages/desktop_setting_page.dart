@@ -2677,6 +2677,15 @@ class _AboutState extends State<_About> {
                     translate('Website'),
                     style: linkStyle,
                   ).marginSymmetric(vertical: 4.0)),
+              if (isWindows)
+                InkWell(
+                    onTap: () {
+                      launchUrlString('https://github.com/willbritto/rustdesk2');
+                    },
+                    child: const Text(
+                      'Código-fonte do viewScreen (AGPL-3.0)',
+                      style: linkStyle,
+                    ).marginSymmetric(vertical: 4.0)),
               Container(
                 decoration: const BoxDecoration(color: Color(0xFF2c8cff)),
                 padding:

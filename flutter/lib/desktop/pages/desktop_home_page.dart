@@ -20,6 +20,8 @@ import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
 import 'package:get/get.dart';
 import 'package:crypto/crypto.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter_hbb/utils/viewscreen_delta.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
@@ -56,7 +58,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
 
   final GlobalKey _childKey = GlobalKey();
 
-  static const _vsBuild = 6;
+  static const _vsBuild = 8;
   // Set to the SHA-256 of the DER-encoded public code-signing certificate
   // before enabling signed downloads. An empty pin deliberately disables them.
   static const _vsSignerSha256 = '';
@@ -124,7 +126,25 @@ exit 0
     return result.exitCode == 0;
   }
 
-  Future<void> _downloadViewScreenRelease(Map<String, dynamic> release) async {
+  Map<String, dynamic>? _vsDelta(Map<String, dynamic> release) {
+    final patch = release['delta'];
+    if (patch is! Map<String, dynamic>) return null;
+    final build = release['build'];
+    final base = patch['base_build'];
+    final size = patch['size'];
+    if (base != _vsBuild || size is! int || size <= 76 ||
+        size >= (release['size'] as int) * 0.85 ||
+        patch['filename'] != 'viewScreen-r$base-to-r$build.vspatch' ||
+        patch['target_sha256'] != release['sha256']) return null;
+    for (final key in ['sha256', 'base_sha256']) {
+      final hash = patch[key];
+      if (hash is! String || !RegExp(r'^[0-9a-f]{64}$').hasMatch(hash)) return null;
+    }
+    return patch;
+  }
+
+  Future<void> _downloadViewScreenRelease(Map<String, dynamic> release,
+      {bool useDelta = false}) async {
     if (_vsDownloading || !mounted) return;
     if (!RegExp(r'^[0-9A-Fa-f]{64}$').hasMatch(_vsSignerSha256)) {
       setState(() => _vsUpdateStatus = 'Assinatura do fornecedor ainda não configurada.');
@@ -132,6 +152,27 @@ exit 0
     }
     final build = release['build'] as int;
     if (build <= _vsBuild) return;
+    final delta = useDelta ? _vsDelta(release) : null;
+    File? base;
+    if (useDelta) {
+      if (delta == null) return;
+      try {
+        final picked = await FilePicker.platform.pickFiles(
+            type: FileType.custom, allowedExtensions: ['msi']);
+        final path = picked?.files.single.path;
+        if (path == null || !mounted || _vsDownloading) return;
+        base = File(path);
+        if (await base.length() > 200 * 1024 * 1024 ||
+            (await sha256.bind(base.openRead()).first).toString() != delta['base_sha256']) {
+          if (mounted) setState(() => _vsUpdateStatus = 'MSI base incompatível. Utilize o pacote completo.');
+          return;
+        }
+      } catch (_) {
+        if (mounted) setState(() => _vsUpdateStatus = 'Não foi possível verificar o MSI base.');
+        return;
+      }
+    }
+    if (!mounted || _vsDownloading) return;
     setState(() {
       _vsDownloading = true;
       _vsProgress = 0;
@@ -146,31 +187,42 @@ exit 0
       final size = release['size'] as int;
       stage = await Directory.systemTemp.createTemp('viewScreen-update-');
       final file = File('${stage.path}\\$filename');
-      final request = await client.getUrl(_vsReleasePage.resolve(filename));
+      final downloadName = delta == null ? filename : delta['filename'] as String;
+      final downloadSize = delta == null ? size : delta['size'] as int;
+      final downloaded = delta == null ? file : File('${stage.path}\\$downloadName');
+      final request = await client.getUrl(_vsReleasePage.resolve(downloadName));
       request.followRedirects = false;
       final response = await request.close().timeout(const Duration(seconds: 20));
       if (response.statusCode != 200 ||
-          (response.contentLength >= 0 && response.contentLength != size)) {
+          (response.contentLength >= 0 && response.contentLength != downloadSize)) {
         throw const FormatException('Resposta de download inválida');
       }
-      sink = file.openWrite();
+      sink = downloaded.openWrite();
       var received = 0;
       await for (final chunk in response.timeout(const Duration(seconds: 30))) {
-        if (!mounted || received + chunk.length > size) {
+        if (!mounted || received + chunk.length > downloadSize) {
           throw const FormatException('Download interrompido ou tamanho inválido');
         }
         received += chunk.length;
         sink.add(chunk);
         await sink.flush();
-        final progress = received / size;
+        final progress = received / downloadSize;
         if (mounted && progress - _vsProgress >= 0.01) {
           setState(() => _vsProgress = progress);
         }
       }
       await sink.close();
       sink = null;
-      if (received != size || await file.length() != size) {
+      if (received != downloadSize || await downloaded.length() != downloadSize) {
         throw const FormatException('Download incompleto');
+      }
+      if (delta != null && base != null) {
+        if ((await sha256.bind(downloaded.openRead()).first).toString() != delta['sha256']) {
+          throw const FormatException('Hash do patch inválido');
+        }
+        if (mounted) setState(() => _vsUpdateStatus = 'Reconstruindo MSI em pasta temporária…');
+        await reconstructViewScreenMsi(base, downloaded, file, size, release['sha256'] as String);
+        await downloaded.delete();
       }
       if (mounted) setState(() { _vsProgress = 1; _vsUpdateStatus = 'Verificando assinatura…'; });
       final digest = await sha256.bind(file.openRead()).first;
@@ -230,6 +282,11 @@ exit 0
                             ? 'Versão R$_vsBuild • consulta indisponível'
                             : 'Versão R$_vsBuild • atualizada',
                     style: Theme.of(context).textTheme.bodySmall),
+                  if (release != null && latest != null && latest > _vsBuild && _vsDelta(release) != null)
+                    TextButton(
+                      onPressed: _vsDownloading ? null : () => _downloadViewScreenRelease(release, useDelta: true),
+                      child: const Text('Baixar patch (selecionar MSI anterior)'),
+                    ),
                   if (release != null && latest != null && latest > _vsBuild)
                     TextButton(
                       onPressed: _vsDownloading ? null : () => _downloadViewScreenRelease(release),
@@ -290,7 +347,8 @@ exit 0
     final isOutgoingOnly = bind.isOutgoingOnly();
     final children = <Widget>[
       if (!isOutgoingOnly) buildPresetPasswordWarning(),
-      if (bind.isCustomClient())
+      // Windows viewScreen retains upstream credits in Settings > About.
+      if (!isWindows && bind.isCustomClient())
         Align(
           alignment: Alignment.center,
           child: loadPowered(context),

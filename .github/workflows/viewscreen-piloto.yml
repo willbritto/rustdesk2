@@ -292,6 +292,24 @@ jobs:
         shell: bash
         run: echo "SODIUM_LIB_DIR=$VCPKG_ROOT/installed/${{ matrix.job.vcpkg-triplet }}/lib" >> "$GITHUB_ENV"
 
+      - name: Configure optional viewScreen signer pin
+        shell: pwsh
+        env:
+          VS_SIGNER_SHA256: ${{ vars.VS_SIGNER_SHA256 }}
+        run: |
+          $pin = $env:VS_SIGNER_SHA256
+          if ([string]::IsNullOrEmpty($pin)) {
+            Write-Host "No signer configured; verified downloads remain disabled."
+          } else {
+            if ($pin -notmatch '^[0-9a-fA-F]{64}$') { throw "Invalid signer fingerprint" }
+            $path = './flutter/lib/desktop/pages/desktop_home_page.dart'
+            $text = [IO.File]::ReadAllText($path)
+            $marker = "static const _vsSignerSha256 = '';"
+            if (-not $text.Contains($marker)) { throw "Signer pin marker missing" }
+            $text = $text.Replace($marker, "static const _vsSignerSha256 = '$pin';")
+            [IO.File]::WriteAllText($path, $text, [Text.UTF8Encoding]::new($false))
+          }
+
       - name: Build rustdesk
         run: |
           # Windows: build RustDesk
@@ -404,7 +422,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "MSBuild failed" }
           $msi = Get-ChildItem ./Package/bin/*/Release/en-us/Package.msi | Select-Object -First 1
           if (-not $msi) { throw "MSI not found" }
-          mv $msi.FullName ../../SignOutput/viewScreen-Setup-2.0.0-piloto-r6-x64.msi
+          mv $msi.FullName ../../SignOutput/viewScreen-Setup-2.0.0-piloto-r8-x64.msi
           if ($LASTEXITCODE -ne 0) { throw "MSI build failed" }
           Get-FileHash ../../SignOutput/viewScreen-*.msi -Algorithm SHA256
 
